@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Requisitions — Macrodyne Technologies</title>
-<script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js"></script>
+<!-- defer guarantees this executes before DOMContentLoaded fires, so the
+     msal global is always present by the time start() runs. Without it the
+     page races the CDN and intermittently falls through to the sign-in
+     screen even when the user is already signed in. -->
+<script defer src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js"></script>
 <style>
 /* ── Tokens ──────────────────────────────────────────────────────────────
    Industrial palette: press-shop blue, steel greys, a single amber for
@@ -584,6 +588,22 @@ let portalData = null;   // last /api/portal response, for CopyToNew
 /* ── Sign-in ───────────────────────────────────────────────────────────── */
 
 async function start() {
+  if (typeof msal === "undefined") {
+    // The sign-in library did not load. Almost always a blocked CDN rather
+    // than anything the user did, so say so plainly instead of showing a
+    // sign-in button that cannot work.
+    document.getElementById("screen-loading").innerHTML =
+      `<div class="card-sm">
+         <h2>Cannot reach the sign-in service</h2>
+         <p>The Microsoft sign-in library did not load. This is usually a
+            network or firewall issue. Try again, and contact IT if it
+            keeps happening.</p>
+         <button class="btn btn-primary" style="width:100%;justify-content:center"
+                 onclick="location.reload()">Try again</button>
+       </div>`;
+    return;
+  }
+
   try {
     msalClient = new msal.PublicClientApplication({
       auth: {
@@ -1127,9 +1147,15 @@ function escape(text) {
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-/* ── Go ────────────────────────────────────────────────────────────────── */
+/* ── Go ─────────────────────────────────────────────────────────────────
+   Wait for the document to be ready. The deferred MSAL script is guaranteed
+   to have run by this point, and every element start() touches exists.    */
 
-start();
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", start);
+} else {
+  start();
+}
 </script>
 </body>
 </html>
