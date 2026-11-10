@@ -46,6 +46,10 @@ GRAPH_SCOPES = [
 SKIP_EMP_NOS = {"JOBCOST", "Reports"}
 SKIP_NAMES   = {"Reports Reports", "JOBCOST JOBCOST"}
 
+# Safety guards — stop before writing anything if the export looks wrong
+MIN_KRONOS_EMPLOYEES = 50    # fewer rows than this = bad or partial export
+MAX_DEACTIVATIONS    = 10    # more departures than this in one run = stop
+
 # ── AUTH ──────────────────────────────────────────────────────────────────────
 
 def get_token(scopes):
@@ -426,6 +430,19 @@ def fields_changed(existing, new_fields):
                 return True
     return False
 
+def read_kronos_rows(csv_path):
+    """
+    Kronos exports carry several lines of report header above the real
+    column row. Find the line that starts the table ("Employee Id" column)
+    and read from there. Raises if no such line exists.
+    """
+    with open(csv_path, newline="", encoding="latin-1") as f:
+        lines = f.read().splitlines()
+    for i, line in enumerate(lines):
+        if "Employee Id" in next(csv.reader([line]), []):
+            return list(csv.DictReader(lines[i:]))
+    raise ValueError(f"No 'Employee Id' header row found in {csv_path}")
+
 # ── MAIN ──────────────────────────────────────────────────────────────────────
 
 def main():
@@ -455,29 +472,35 @@ def main():
         "none": []
     }
 
-    with open(csv_path, newline="", encoding="latin-1") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            emp_no = (row.get("Employee Id") or "").strip()
-            first  = (row.get("First Name") or "").strip()
-            last   = (row.get("Last Name") or "").strip()
-            full   = f"{first} {last}".strip()
+    for row in read_kronos_rows(csv_path):
+        emp_no = (row.get("Employee Id") or "").strip()
+        first  = (row.get("First Name") or "").strip()
+        last   = (row.get("Last Name") or "").strip()
+        full   = f"{first} {last}".strip()
 
-            if emp_no in SKIP_EMP_NOS or full in SKIP_NAMES:
-                skipped.append(f"{emp_no} — {full}")
-                continue
+        if not emp_no:
+            continue  # blank / footer lines
+        if emp_no in SKIP_EMP_NOS or full in SKIP_NAMES:
+            skipped.append(f"{emp_no} — {full}")
+            continue
 
-            parsed = parse_kronos_row(row, by_prefix, by_upn, by_lastname)
-            kronos_rows[emp_no] = parsed
+        parsed = parse_kronos_row(row, by_prefix, by_upn, by_lastname)
+        kronos_rows[emp_no] = parsed
 
-            src = parsed["upn_source"]
-            upn_report.setdefault(src, []).append(
-                f"  {emp_no:8} {parsed['full_name']:<32} → {parsed['upn'] or '(blank)'}"
-                + (f"  [{parsed['upn_note']}]" if parsed["upn_note"] else "")
-            )
+        src = parsed["upn_source"]
+        upn_report.setdefault(src, []).append(
+            f"  {emp_no:8} {parsed['full_name']:<32} → {parsed['upn'] or '(blank)'}"
+            + (f"  [{parsed['upn_note']}]" if parsed["upn_note"] else "")
+        )
 
     print(f"  {len(kronos_rows)} employees to process")
     print(f"  {len(skipped)} system accounts skipped")
+
+    if len(kronos_rows) < MIN_KRONOS_EMPLOYEES:
+        print(f"\nSTOPPED: only {len(kronos_rows)} employees read from the CSV "
+              f"(minimum {MIN_KRONOS_EMPLOYEES}). Nothing was changed. "
+              f"Check it is the full active-employee export.")
+        sys.exit(1)
 
     print(f"\nUPN resolution summary:")
     src_labels = {
@@ -548,8 +571,16 @@ def main():
             print(f"  ERROR     {emp_no} — {e}")
 
     # Step 6: Deactivate departed employees
-    departed    = set(existing.keys()) - set(kronos_rows.keys()) - SKIP_EMP_NOS
+    departed = {
+        emp_no for emp_no in set(existing) - set(kronos_rows) - SKIP_EMP_NOS
+        if (existing[emp_no].get("Employment_x0020_Status") or "").strip() != "Inactive"
+    }
     deactivated = 0
+    if len(departed) > MAX_DEACTIVATIONS:
+        print(f"\nDEACTIVATION SKIPPED: {len(departed)} employees would be marked "
+              f"Inactive (limit {MAX_DEACTIVATIONS}). Check the export; if the "
+              f"departures are real, raise MAX_DEACTIVATIONS for this run.")
+        departed = set()
     if departed:
         print(f"\nDeactivating {len(departed)} employees not in Kronos...")
         try:
