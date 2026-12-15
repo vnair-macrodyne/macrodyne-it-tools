@@ -1,0 +1,5 @@
+# Workbooks the scripts write into the folder they run from. They hold
+# employee data and must never be committed: the repo is served publicly.
+*.xlsx
+*.csv
+.env
